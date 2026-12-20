@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_type:
+        description: 'Version bump'
+        required: true
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+# Two releases at once would compute the same version.
+concurrency:
+  group: release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the version commit and tag, create the release
+      actions: write # start the publish workflow
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      - name: Build and test
+        run: |
+          npm ci
+          npm run build
+          npm test
+
+      - name: Bump version
+        env:
+          RELEASE_TYPE: ${{ inputs.release_type }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          npm version "$RELEASE_TYPE"
+          echo "TAG=v$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
+
+      # Atomic, so the tag is not left behind if main has moved.
+      - name: Push commit and tag
+        run: git push --atomic origin HEAD:main "$TAG"
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" --generate-notes --verify-tag
+
+      # A release created with the workflow token does not trigger publish.yml,
+      # so start it on the tag. npm trusted publishing stays tied to publish.yml.
+      - name: Publish to npm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run publish.yml --ref "$TAG"
