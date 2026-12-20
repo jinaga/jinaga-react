@@ -20,6 +20,8 @@ import type { Network } from "jinaga";
 export class ControllableNetwork implements Network {
   public response: FeedsResponse = { feeds: ["f"], decisions: [{ feed: "f", decision: "authorized", reason: "" }] };
   public failing = false;
+  // Answers POST /feeds with this error, as a replicator's 401 or 403 does.
+  public feedsError: Error | null = null;
   // The number of requests waiting on `hold`.
   public held = 0;
   private gate: Promise<void> | null = null;
@@ -41,7 +43,10 @@ export class ControllableNetwork implements Network {
   }
 
   feeds(_start: FactReference[], _specification: Specification): Promise<FeedsResponse> {
-    return this.respond(() => this.response);
+    return this.respond(() => {
+      if (this.feedsError) throw this.feedsError;
+      return this.response;
+    });
   }
 
   fetchFeed(_feed: string, bookmark: string): Promise<FeedResponse> {

@@ -1,4 +1,4 @@
-import { DistributionDeniedError, DistributionDiagnostic, Jinaga, MakeObservable, SpecificationOf, computeObjectHash } from 'jinaga';
+import { DistributionDeniedError, DistributionDiagnostic, Jinaga, MakeObservable, SpecificationOf, computeObjectHash, describeSpecification } from 'jinaga';
 import { hashSymbol } from 'jinaga/dist/fact/hydrate';
 import * as React from 'react';
 
@@ -178,8 +178,10 @@ export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinag
         update(s => denial === null
           ? { ...settled(s), fetching: false, completed: true, failure: null }
           : { fetching: false, completed: true });
-      }, (error: Error) => {
-        update(() => ({ fetching: false, completed: true, failure: { error, retry, retrying: false } }));
+      }, (rejection: Error) => {
+        const error = asDenial(rejection, specification);
+        const final = error instanceof DistributionDeniedError && error.diagnostics.some(isStructuralDenial);
+        update(() => ({ fetching: false, completed: true, failure: { error, retry: final ? null : retry, retrying: false } }));
       });
 
     return () => {
@@ -196,6 +198,22 @@ export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinag
     loading: !state.completed && !state.settled && state.fetching,
     failure: state.failure
   };
+}
+
+// Jinaga 7 rejects a watch with a bare 401 when the replicator wants the user
+// to sign in, after its own reauthentication has failed. Report it as the
+// `not-authenticated` denial that it is, so that callers see one shape.
+function asDenial(error: Error, specification: SpecificationOf<any, any>): Error {
+  // Read the status off the error: Jinaga 6 doesn't export `HttpError`.
+  if ((error as { statusCode?: unknown }).statusCode !== 401) return error;
+  return new DistributionDeniedError([{
+    operation: 'watch',
+    specification: describeSpecification(specification.specification, 0),
+    decision: 'denied',
+    code: 'not-authenticated',
+    reactive: false,
+    reason: error.message
+  }]);
 }
 
 // A distribution decision that a new attempt cannot change: a structural

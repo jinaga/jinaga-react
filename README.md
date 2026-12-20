@@ -132,6 +132,8 @@ function Failure({ error, onRetry, retrying }: { error: Error, onRetry: (() => v
 
 Other errors, such as a refused connection, have a `retry`.
 
+A replicator that refuses the request outright also arrives as a `DistributionDeniedError` with no `retry`. An HTTP 401 is reported as `not-authenticated`. With Jinaga 7, an HTTP 403 is reported as a structural denial.
+
 ### Distribution
 
 When a specification is covered by a `share ... with ...` distribution rule, the replicator decides what you may read. A `reactive` decision (the authorizing fact hasn't reached the replicator yet) or a `principal-excluded` denial (you're signed in but not in the authorized set) means the replicator answered with no data. That is the empty state, `data: []`, the same as any other empty result. Any result can gain rows later, and these do too if access is granted.
