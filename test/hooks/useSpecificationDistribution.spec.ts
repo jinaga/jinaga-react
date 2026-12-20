@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { DistributionDeniedError } from "jinaga";
+import { DistributionDeniedError, ForbiddenError } from "jinaga";
 import { useSpecification } from "../../src";
 import { Item, Root, model } from "../model";
 import { ControllableNetwork, makeJinaga } from "./controllableNetwork";
@@ -9,6 +9,9 @@ const itemsInRoot = model.given(Root).match((root, facts) =>
 );
 
 const root = new Root("root-identifier");
+
+// The shape of Jinaga's `HttpError`, which version 6 doesn't export.
+const httpError = (message: string, statusCode: number) => Object.assign(new Error(message), { statusCode });
 
 describe("useSpecification distribution decisions", () => {
   it("returns only data, loading and failure", async () => {
@@ -61,6 +64,34 @@ describe("useSpecification distribution decisions", () => {
     expect(result.current.failure?.retry).toBeNull();
     expect(result.current.data).toBeNull();
     expect(result.current.loading).toBe(false);
+  });
+
+  it.each([
+    ["403", new ForbiddenError("Not authorized", "Not authorized"), "no-matching-rule"],
+    ["401", httpError("Unauthorized", 401), "not-authenticated"],
+  ])("is a failure that retrying cannot fix for a registration answered %s", async (_status, error, code) => {
+    const network = new ControllableNetwork();
+    network.feedsError = error;
+    const j = makeJinaga(network);
+
+    const { result } = renderHook(() => useSpecification(j, itemsInRoot, root));
+    await waitFor(() => expect(result.current.failure).not.toBeNull());
+
+    expect(result.current.failure?.error).toBeInstanceOf(DistributionDeniedError);
+    expect((result.current.failure?.error as DistributionDeniedError).diagnostics.map(d => d.code)).toEqual([code]);
+    expect(result.current.failure?.retry).toBeNull();
+    expect(result.current.loading).toBe(false);
+  });
+
+  it("offers a retry for a registration the replicator could not answer", async () => {
+    const network = new ControllableNetwork();
+    network.feedsError = httpError("Service Unavailable", 503);
+    const j = makeJinaga(network);
+
+    const { result } = renderHook(() => useSpecification(j, itemsInRoot, root));
+    await waitFor(() => expect(result.current.failure).not.toBeNull());
+
+    expect(result.current.failure?.retry).not.toBeNull();
   });
 
   it("reports a structural denial even when a sibling feed is only pending", async () => {
