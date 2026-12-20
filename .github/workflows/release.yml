@@ -57,7 +57,7 @@ jobs:
 
       # A release created with the workflow token does not trigger publish.yml,
       # so start it on the tag. npm trusted publishing stays tied to publish.yml.
-      - name: Publish to npm
+      - name: Stage the package on npm
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run publish.yml --ref "$TAG"
