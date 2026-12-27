@@ -85,6 +85,26 @@ describe("useSpecification result combinations", () => {
     expect(result.current.failure?.retry).toBeInstanceOf(Function);
   });
 
+  it("shows a retryable failure when the cache check is refused", async () => {
+    const network = new ControllableNetwork();
+    const j = await withOneItem(network);
+    // The cache check rejects and the load never settles, as in issue #31.
+    jest.spyOn(j, "watch").mockReturnValue({
+      cached: () => Promise.reject(new Error("cache boom")),
+      loaded: () => new Promise<boolean>(() => { }),
+      onDiagnostic: () => { },
+      stop: () => { }
+    } as any);
+
+    const { result } = render(j);
+    await waitFor(() => expect(result.current.failure).not.toBeNull());
+    expect(result.current.data).toBeNull();
+    expect(result.current.loading).toBe(false);
+    expect(result.current.failure?.error.message).toBe("cache boom");
+    expect(result.current.failure?.retry).toBeInstanceOf(Function);
+    expect(result.current.failure?.retrying).toBe(false);
+  });
+
   it("row 4: keeps the failure while a retry is underway, then shows the rows", async () => {
     const network = new ControllableNetwork();
     network.failing = true;

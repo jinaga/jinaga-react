@@ -165,6 +165,15 @@ export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinag
       }
     });
 
+    // A rejection from either promise is a failed attempt. Without a handler
+    // on cached(), that rejection would go unobserved and the hook would
+    // stay in the "nothing yet" state with no failure to show.
+    const fail = (rejection: Error) => {
+      const error = asDenial(rejection, specification);
+      const final = error instanceof DistributionDeniedError && error.diagnostics.some(isStructuralDenial);
+      update(() => ({ fetching: false, completed: true, failure: { error, retry: final ? null : retry, retrying: false } }));
+    };
+
     watch.cached()
       .then(cacheReady => {
         if (cacheReady) {
@@ -172,17 +181,13 @@ export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinag
         } else {
           update(() => ({ fetching: true }));
         }
-      });
+      }, fail);
     watch.loaded()
       .then(() => {
         update(s => denial === null
           ? { ...settled(s), fetching: false, completed: true, failure: null }
           : { fetching: false, completed: true });
-      }, (rejection: Error) => {
-        const error = asDenial(rejection, specification);
-        const final = error instanceof DistributionDeniedError && error.diagnostics.some(isStructuralDenial);
-        update(() => ({ fetching: false, completed: true, failure: { error, retry: final ? null : retry, retrying: false } }));
-      });
+      }, fail);
 
     return () => {
       active = false;
