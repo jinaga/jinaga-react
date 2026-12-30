@@ -28,17 +28,19 @@ export interface SpecificationFailure {
 }
 
 /**
- * Three independent instructions to the UI. Render each field on its own, not
+ * Four independent instructions to the UI. Render each field on its own, not
  * as an `if`/`else` chain: an early return on one field hides the others, such
  * as cached rows behind a failure.
  *
  * ```tsx
- * const { data, loading, failure } = useSpecification(j, spec, given);
+ * const { data, loading, failure, pending } = useSpecification(j, spec, given);
  *
  * return <>
  *   {loading && <Spinner />}
+ *   {pending && <AwaitingAccess />}
  *   {failure && <Failure error={failure.error} onRetry={failure.retry} retrying={failure.retrying} />}
- *   {data === null ? null : data.length === 0 ? <EmptyState /> : <Rows rows={data} />}
+ *   {data?.length === 0 && !pending && <EmptyState />}
+ *   {data && data.length > 0 && <Rows rows={data} />}
  * </>;
  * ```
  */
@@ -47,7 +49,7 @@ export interface SpecificationResult<TProjection> {
    * What to show, always for the current given.
    *
    * - `null`: show nothing, and never a spinner. The answer hasn't arrived.
-   * - `[]`: a real answer. Show the empty state. Any result can gain rows later.
+   * - `[]`: no local rows. Check `pending` before treating the answer as final.
    * - rows: show them. A failed refresh keeps the cached rows.
    */
   data: TProjection[] | null;
@@ -66,6 +68,11 @@ export interface SpecificationResult<TProjection> {
    * the retry's outcome: `null` on success, or the new failure.
    */
   failure: SpecificationFailure | null;
+  /**
+   * Whether any feed is still awaiting authorization. The local answer can
+   * already contain rows. This never changes `loading` or implies a failure.
+   */
+  pending: boolean;
 }
 
 interface State<TProjection> {
@@ -82,6 +89,8 @@ interface State<TProjection> {
   // or failed. A retry leaves it set, so a retry never shows as loading.
   completed: boolean;
   failure: SpecificationFailure | null;
+  // Reactive diagnostics that this watch has not yet cleared, keyed by feed.
+  pendingFeeds: ReadonlySet<string>;
   // Counts the retries. A change restarts the watch.
   attempt: number;
   // While a retry restarts the watch, the rows on screen stay there and the
@@ -89,7 +98,8 @@ interface State<TProjection> {
   buffer: TProjection[] | null;
 }
 
-const empty: SpecificationResult<never> = { data: null, loading: false, failure: null };
+const empty: SpecificationResult<never> = { data: null, loading: false, failure: null, pending: false };
+const noPendingFeeds: ReadonlySet<string> = new Set();
 
 export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinaga, specification: SpecificationOf<TGiven, TProjection>, ...given: NullableElements<TGiven>): SpecificationResult<TProjection> {
 
@@ -110,13 +120,13 @@ export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinag
       s !== null && s.key === key && s.specification === specification;
     setState(s => owns(s) && s.failure?.retrying
       ? { ...s, fetching: false, rows: s.settled ? s.rows : [], buffer: s.settled ? [] : null }
-      : { key, specification, rows: [], settled: false, fetching: false, completed: false, failure: null, attempt, buffer: null });
+      : { key, specification, rows: [], settled: false, fetching: false, completed: false, failure: null, pendingFeeds: noPendingFeeds, attempt, buffer: null });
 
     // Only a failure can be retried, and only once at a time: a call while a
     // retry is underway leaves the attempt in flight alone. Every copy of this
     // function reads the same state, so the guard covers stale copies too.
     const retry = () => setState(s => owns(s) && s.failure !== null && s.failure.retry !== null && !s.failure.retrying
-      ? { ...s, attempt: s.attempt + 1, failure: { ...s.failure, retrying: true } }
+      ? { ...s, attempt: s.attempt + 1, pendingFeeds: noPendingFeeds, failure: { ...s.failure, retrying: true } }
       : s);
 
     const update = (change: (s: State<TProjection>) => Partial<State<TProjection>>) => {
@@ -127,8 +137,7 @@ export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinag
       update(s => s.buffer ? { buffer: updater(s.buffer) } : { rows: updater(s.rows) });
     const settled = (s: State<TProjection>) => ({ settled: true, rows: s.buffer ?? s.rows, buffer: null });
 
-    // A structural distribution denial can't be fixed by trying again. Other
-    // distribution decisions mean "no data yet", which is the empty state.
+    // A structural distribution denial can't be fixed by trying again.
     let denial: Error | null = null;
 
     const nonNullGiven = given as TGiven;
@@ -158,6 +167,18 @@ export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinag
     // Register before the fetch settles so no decision is missed; any
     // diagnostics already captured are replayed to this handler on registration.
     watch.onDiagnostic(diagnostic => {
+      const { feed, reactive, cleared } = diagnostic;
+      if (feed !== undefined && (reactive || cleared)) {
+        update(s => {
+          const pendingFeeds = new Set(s.pendingFeeds);
+          if (cleared) {
+            pendingFeeds.delete(feed);
+          } else {
+            pendingFeeds.add(feed);
+          }
+          return { pendingFeeds };
+        });
+      }
       if (denial === null && isStructuralDenial(diagnostic)) {
         denial = new DistributionDeniedError([diagnostic]);
         const error = denial;
@@ -196,7 +217,8 @@ export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinag
   return {
     data: state.settled ? state.rows : null,
     loading: !state.completed && !state.settled && state.fetching,
-    failure: state.failure
+    failure: state.failure,
+    pending: state.pendingFeeds.size > 0
   };
 }
 
@@ -219,7 +241,7 @@ function asDenial(error: Error, specification: SpecificationOf<any, any>): Error
 // A distribution decision that a new attempt cannot change: a structural
 // denial (a missing or narrowed-past rule), or `not-authenticated`, whose way
 // out is signing in. A `reactive` or `principal-excluded` decision is not a
-// failure: the replicator answered with no data, which is the empty state.
+// failure. Only a reactive diagnostic puts the feed in the pending set.
 function isStructuralDenial(diagnostic: DistributionDiagnostic): boolean {
   if (diagnostic.cleared || diagnostic.reactive) return false;
   return diagnostic.code === 'no-matching-rule'

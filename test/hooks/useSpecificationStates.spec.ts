@@ -5,8 +5,7 @@ import { Item, Root, model } from "../model";
 import { ControllableNetwork, makeJinaga } from "./controllableNetwork";
 
 // Each test reaches one row of the table in issue #27 through a real Jinaga
-// instance. `data`, `loading` and `failure` are independent: every
-// combination of the three tells the UI something different.
+// instance. No feed in these tests is awaiting authorization.
 
 const itemsInRoot = model.given(Root).match((root, facts) =>
   facts.ofType(Item).join(item => item.root, root)
@@ -44,7 +43,7 @@ describe("useSpecification result combinations", () => {
     const j = await withOneItem(network);
 
     const { renders } = render(j);
-    expect(renders[0]).toEqual({ data: null, loading: false, failure: null });
+    expect(renders[0]).toEqual({ data: null, loading: false, failure: null, pending: false });
     release();
   });
 
@@ -54,7 +53,7 @@ describe("useSpecification result combinations", () => {
 
     const { result } = render(j, null);
     await act(async () => { await Promise.resolve(); });
-    expect(result.current).toEqual({ data: null, loading: false, failure: null });
+    expect(result.current).toEqual({ data: null, loading: false, failure: null, pending: false });
   });
 
   it("row 2: shows an indicator while a cold load is underway", async () => {
@@ -130,7 +129,7 @@ describe("useSpecification result combinations", () => {
     await act(async () => release());
 
     expect(renders.every(r => r.loading === false)).toBe(true);
-    expect(result.current).toEqual({ data: [expect.anything()], loading: false, failure: null });
+    expect(result.current).toEqual({ data: [expect.anything()], loading: false, failure: null, pending: false });
   });
 
   it("row 7: keeps cached rows when the refresh is refused", async () => {
@@ -266,7 +265,7 @@ describe("useSpecification result combinations", () => {
     act(() => retry());
     await act(async () => { await Promise.resolve(); });
     expect(watch.mock.calls.length).toBe(watches);
-    expect(result.current).toEqual({ data: [expect.anything()], loading: false, failure: null });
+    expect(result.current).toEqual({ data: [expect.anything()], loading: false, failure: null, pending: false });
   });
 
   it("shows loading again for the first attempt of a new given", async () => {
@@ -307,6 +306,6 @@ describe("useSpecification result combinations", () => {
     await waitFor(() => expect(result.current.data).toEqual([]));
 
     act(() => staleRetry());
-    expect(result.current).toEqual({ data: [], loading: false, failure: null });
+    expect(result.current).toEqual({ data: [], loading: false, failure: null, pending: false });
   });
 });
