@@ -8,6 +8,8 @@
 npm install jinaga jinaga-react
 ```
 
+Use Jinaga 6.16.0 or later in the 6.x line, or Jinaga 7.x. Earlier versions cannot tell a watch when a pending feed starts delivering.
+
 ## Basic Usage
 
 Use the `useSpecification` hook to bind a Jinaga specification to your component. This hook keeps your UI in sync with the current facts, including offline updates and real-time changes.
@@ -28,17 +30,19 @@ const postsInSite = model.given(Site).match(site =>
 );
 
 export function PostList({ site }: { site: Site }) {
-  const { data: posts, loading, failure } = useSpecification(j, postsInSite, site);
+  const { data: posts, loading, failure, pending } = useSpecification(j, postsInSite, site);
 
   return <>
     {loading && <div>Loading posts...</div>}
+    {pending && <div>Waiting for access to posts.</div>}
     {failure && <div>
       Couldn't load posts: {failure.error.message}
       {failure.retry && <button onClick={failure.retry} disabled={failure.retrying}>
         {failure.retrying ? 'Trying again...' : 'Try again'}
       </button>}
     </div>}
-    {posts === null ? null : posts.length === 0 ? <div>No posts found.</div> :
+    {posts?.length === 0 && !pending && <div>No posts found.</div>}
+    {posts && posts.length > 0 &&
       <ul>
         {posts.map(post =>
           <li key={post.hash}>{post.titles.join(', ')}</li>
@@ -50,15 +54,17 @@ export function PostList({ site }: { site: Site }) {
 
 ## Rendering the result
 
-`useSpecification` returns three fields. Each one answers a single UI question, and each can be read on its own:
+`useSpecification` returns four fields. Each answers a separate UI question.
 
 ```tsx
-const { data, loading, failure } = useSpecification(j, spec, given);
+const { data, loading, failure, pending } = useSpecification(j, spec, given);
 
 return <>
   {loading && <Spinner />}
+  {pending && <AwaitingAccess />}
   {failure && <Failure error={failure.error} onRetry={failure.retry} retrying={failure.retrying} />}
-  {data === null ? null : data.length === 0 ? <EmptyState /> : <Rows rows={data} />}
+  {data?.length === 0 && !pending && <EmptyState />}
+  {data && data.length > 0 && <Rows rows={data} />}
 </>;
 ```
 
@@ -67,8 +73,8 @@ This structure is the canonical usage. Its rules:
 - **`data === null` means show nothing, never a spinner.** The answer hasn't arrived yet.
 - **`loading` is the only signal for an indicator.** It covers the first attempt for a given, and only while there is nothing to show.
 - **A failure is an answer.** A retry keeps the result as it was until the retry completes. Its progress is `failure.retrying`, for the "Try again" control to show if you want it shown.
-- **`[]` is a real answer and shows the empty state.**
-- **The three fields are rendered independently, not as an `if`/`else` chain.** An early return on one field hides the others, for example cached rows behind a failure.
+- **`[]` means the local graph has no rows.** If `pending` is true, wait before choosing a screen that depends on a confirmed empty answer.
+- **Render the four fields independently.** An early return on one field hides the others, for example cached rows behind a failure.
 
 ### Habits from request-cache libraries mislead here
 
@@ -78,28 +84,31 @@ Likewise, `if (failure) return <Failure />` hides the saved rows that are still 
 
 ### Every combination means something
 
-| `data` | `loading` | `failure` | The UI shows |
-|---|---|---|---|
-| `null` | `false` | `null` | Nothing (the answer hasn't arrived) |
-| `null` | `true` | `null` | An indicator |
-| `null` | `true` | set | The failure: a denial arrived before the first attempt finished |
-| `null` | `false` | set | The failure, with a retry action if `retry` is set |
-| `null` | `false` | set, `retrying` | The failure, and that it is trying again |
-| rows | `false` | `null` | The rows |
-| rows | `false` | set | Saved rows, and that a refresh failed |
-| rows | `false` | set, `retrying` | Saved rows, a failed refresh, and a retry in progress |
+| `data` | `loading` | `failure` | `pending` | The UI shows |
+|---|---|---|---|---|
+| `null` | `false` | `null` | `false` | Nothing (the answer hasn't arrived) |
+| `null` | `true` | `null` | either | An indicator |
+| `null` | `true` | set | either | A denial that arrived before the first attempt finished |
+| `null` | `false` | set | either | The failure, with a retry action if `retry` is set |
+| `null` | `false` | set, `retrying` | either | The failure, and that it is trying again |
+| `[]` | `false` | `null` | `false` | The empty state |
+| `[]` | `false` | `null` | `true` | An answer awaiting authorization |
+| rows | `false` | `null` | either | The rows already available |
+| rows | `false` | set | either | Saved rows, and that a refresh failed |
+| rows | `false` | set, `retrying` | either | Saved rows, a failed refresh, and a retry in progress |
 
-`loading` is never `true` alongside rows, and a retry never sets it.
+Where the table says “either”, `pending: true` adds an access notice alongside the other information, including any available rows. `pending` never changes `loading`. A retry never sets `loading`, and `loading` is always `false` alongside rows.
 
 ## Full API
 
 ### `useSpecification(jinaga, specification, ...given)`
 
-Pass `null` for a given that isn't known yet. The hook waits, returning `{ data: null, loading: false, failure: null }`, until every given is set.
+Pass `null` for a given that isn't known yet. The hook waits, returning `{ data: null, loading: false, failure: null, pending: false }`, until every given is set.
 
 | Property  | Type                                                     | Meaning |
 | :-------- | :------------------------------------------------------- | :------ |
-| `data`    | `TProjection[] \| null`                                  | What to show. `null`: nothing. `[]`: the empty state. Always for the current given; a render after the given changes never shows the previous given's rows. A failed refresh keeps the cached rows. |
+| `data`    | `TProjection[] \| null`                                  | The local answer for the current given. `null` means it hasn't arrived. `[]` means there are no local rows. A failed refresh keeps the cached rows. |
+| `pending` | `boolean` | At least one feed still awaits authorization. Other feeds can already have delivered rows or reported a failure. |
 | `loading` | `boolean`                                                | Whether to show an indicator. `true` only while the first attempt for the current given is underway with nothing to show. A background refresh of cached data leaves it `false`, and a retry never sets it. |
 | `failure` | `{ error: Error; retry: (() => void) \| null; retrying: boolean } \| null` | Whether the most recent completed attempt failed, and the way out if one exists. A retry keeps it until the retry completes, then replaces it with the retry's outcome: `null` on success, or the new failure. `retrying` is `true` from `retry()` until that attempt completes. |
 
@@ -136,7 +145,9 @@ A replicator that refuses the request outright also arrives as a `DistributionDe
 
 ### Distribution
 
-When a specification is covered by a `share ... with ...` distribution rule, the replicator decides what you may read. A `reactive` decision (the authorizing fact hasn't reached the replicator yet) or a `principal-excluded` denial (you're signed in but not in the authorized set) means the replicator answered with no data. That is the empty state, `data: []`, the same as any other empty result. Any result can gain rows later, and these do too if access is granted.
+When a specification is covered by a `share ... with ...` distribution rule, the replicator decides what you may read. Its answer may be provisional if the authorizing fact hasn't reached it yet. A diagnostic with `reactive: true` sets `pending` until the watch clears that feed and every other pending feed. Access may never be granted. A non-reactive `principal-excluded` denial leaves `pending` alone.
+
+Changing the given or retrying starts a new watch with `pending: false`. Only that watch's diagnostics count. If you construct a `SpecificationResult` in a test double, include the new `pending` field.
 
 Distribution diagnostics remain developer tooling. Read them through `watch.onDiagnostic`, `j.onDistributionDiagnostic`, or the development console handler, not through the hook's result.
 
@@ -160,15 +171,15 @@ Version 6 replaces the result's `error`, `clearError`, `distributionPending` and
 |---|---|
 | `error` | `failure?.error` |
 | `clearError()` | Removed. To try again, call `failure.retry()`. Clearing the error used to show the empty state for a read that never answered. |
-| `distributionPending` | Removed. The replicator's answer is the empty state: `data` is `[]`. |
+| `distributionPending` | Removed in 6.x. The current hook exposes `pending` alongside the local answer in `data`. |
 | `distributionDiagnostic` | Removed. Use `watch.onDiagnostic`, `j.onDistributionDiagnostic` or the development console handler. To route to login, check `failure.error` for a `DistributionDeniedError` with code `not-authenticated`. |
 | `data` is `null` whenever `error` is set | A failed refresh keeps the cached rows in `data`. |
 | No retry; remount the component | `failure.retry()` |
 
 To migrate a component:
 
-1. Replace `if (data === null) return null; if (loading) return <Spinner />; ...` chains with the three independent expressions in [Rendering the result](#rendering-the-result).
-2. Replace any "waiting for access" screen driven by `distributionPending` with the empty state.
+1. Replace `if (data === null) return null; if (loading) return <Spinner />; ...` chains with the independent expressions in [Rendering the result](#rendering-the-result).
+2. When migrating directly to the current version, use `pending` for an access notice and keep any available rows visible.
 3. Replace `clearError` buttons with a retry button bound to `failure.retry`, shown only when it isn't `null`.
 4. Remove any workaround that keyed a child component by attempt to force a fresh watch, or that tagged results with the given that produced them.
 

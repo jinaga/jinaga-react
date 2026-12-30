@@ -1,5 +1,7 @@
 import {
   AuthenticationNoOp,
+  dehydrateFact,
+  dehydrateReference,
   FactEnvelope,
   FactManager,
   FactReference,
@@ -25,6 +27,16 @@ export class ControllableNetwork implements Network {
   // The number of requests waiting on `hold`.
   public held = 0;
   private gate: Promise<void> | null = null;
+  private readonly pages = new Map<string, FactReference[]>();
+  private readonly graphs = new Map<string, FactEnvelope[]>();
+
+  // The next fetch of this feed announces the fact. Jinaga then asks load()
+  // for the fact and its predecessors, as it would from a replicator.
+  deliver(feed: string, fact: object) {
+    const reference = dehydrateReference(fact);
+    this.pages.set(feed, [reference]);
+    this.graphs.set(reference.hash, dehydrateFact(fact).map(fact => ({ fact, signatures: [] })));
+  }
 
   hold(): () => void {
     let release!: () => void;
@@ -49,8 +61,12 @@ export class ControllableNetwork implements Network {
     });
   }
 
-  fetchFeed(_feed: string, bookmark: string): Promise<FeedResponse> {
-    return this.respond(() => ({ references: [], bookmark }));
+  fetchFeed(feed: string, bookmark: string): Promise<FeedResponse> {
+    return this.respond(() => {
+      const references = this.pages.get(feed) ?? [];
+      this.pages.delete(feed);
+      return { references, bookmark: references.length ? "1" : bookmark };
+    });
   }
 
   streamFeed(
@@ -64,8 +80,8 @@ export class ControllableNetwork implements Network {
     return () => {};
   }
 
-  load(_factReferences: FactReference[]): Promise<FactEnvelope[]> {
-    return Promise.resolve([]);
+  load(factReferences: FactReference[]): Promise<FactEnvelope[]> {
+    return Promise.resolve(factReferences.flatMap(ref => this.graphs.get(ref.hash) ?? []));
   }
 
   intersectForSubscribe(start: FactReference[], specification: Specification) {
@@ -73,8 +89,7 @@ export class ControllableNetwork implements Network {
   }
 }
 
-export function makeJinaga(network: Network): Jinaga {
-  const store = new MemoryStore();
+export function makeJinaga(network: Network, store = new MemoryStore()): Jinaga {
   const factManager = new FactManager(new PassThroughFork(store), new ObservableSource(store), store, network, []);
   return new Jinaga(new AuthenticationNoOp(), factManager, null);
 }
