@@ -101,7 +101,7 @@ Pass `null` for a given that isn't known yet. The hook waits, returning `{ data:
 | :-------- | :------------------------------------------------------- | :------ |
 | `data`    | `TProjection[] \| null`                                  | What to show. `null`: nothing. `[]`: the empty state. Always for the current given; a render after the given changes never shows the previous given's rows. A failed refresh keeps the cached rows. |
 | `loading` | `boolean`                                                | Whether to show an indicator. `true` only while the first attempt for the current given is underway with nothing to show. A background refresh of cached data leaves it `false`, and a retry never sets it. |
-| `failure` | `{ error: Error; retry: (() => void) \| null; retrying: boolean } \| null` | Whether the most recent completed attempt failed, and the way out if one exists. A retry keeps it until the retry completes, then replaces it with the retry's outcome: `null` on success, or the new failure. `retrying` is `true` from `retry()` until that attempt completes. |
+| `failure` | `SpecificationFailure \| null` | Whether the most recent completed attempt failed, and the way out if one exists. A retry keeps it until the retry completes, then replaces it with the retry's outcome: `null` on success, or the new failure. `retrying` is `true` from `retry()` until that attempt completes. |
 
 ### Failures and retrying
 
@@ -133,6 +133,33 @@ function Failure({ error, onRetry, retrying }: { error: Error, onRetry: (() => v
 Other errors, such as a refused connection, have a `retry`.
 
 A replicator that refuses the request outright also arrives as a `DistributionDeniedError` with no `retry`. An HTTP 401 is reported as `not-authenticated`. With Jinaga 7, an HTTP 403 is reported as a structural denial.
+
+If a watch rejects `cached()` while `loaded()` is still pending, the hook
+exposes the error immediately. You can retry, and a successful load can also
+clear the error on its own. If the load instead reports a structural denial
+or requires sign-in, that decision replaces the retryable cache error.
+
+### Reporting failures
+
+To report failures across components, register a handler once at application
+startup. Each `failure.context` identifies the specification and the types of
+the given facts without including their values.
+The hook and handler always supply `context`. Existing code can still construct
+a `SpecificationFailure` with only `error`, `retry` and `retrying`.
+
+```ts
+import { onSpecificationFailure } from "jinaga-react";
+
+const unsubscribe = onSpecificationFailure(({ error, context }) => {
+  console.error(context.specification, context.givenTypes, error);
+});
+```
+
+The handler runs once when a hook exposes a new failure. Re-rendering or
+starting a retry does not repeat the report. If the retry fails, the handler
+receives the new failure. Call `unsubscribe()` to remove that registration.
+Registering the same handler twice still reports a failure to it once, until
+both registrations have been removed.
 
 ### Distribution
 

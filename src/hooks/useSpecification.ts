@@ -13,6 +13,11 @@ export interface SpecificationFailure {
    * Why the attempt failed. A distribution denial is a `DistributionDeniedError`.
    */
   error: Error;
+  /** Always present on hook failures. Callers can still construct the original shape. */
+  context?: {
+    specification: string;
+    givenTypes: string[];
+  };
   /**
    * Starts a new attempt for the same given. `null` when trying again cannot
    * change the answer: a structural distribution denial, or `not-authenticated`,
@@ -25,6 +30,17 @@ export interface SpecificationFailure {
    * describing the failed attempt until the retry completes.
    */
   retrying: boolean;
+}
+
+type ReadFailure = Required<SpecificationFailure>;
+type FailureHandler = (failure: ReadFailure) => void;
+const subscriptions = new Set<{ handler: FailureHandler }>();
+
+/** Observe failures across hooks. The returned function removes this subscription. */
+export function onSpecificationFailure(handler: FailureHandler): () => void {
+  const subscription = { handler };
+  subscriptions.add(subscription);
+  return () => { subscriptions.delete(subscription); };
 }
 
 /**
@@ -68,6 +84,8 @@ export interface SpecificationResult<TProjection> {
   failure: SpecificationFailure | null;
 }
 
+type ReadResult<T> = SpecificationResult<T> & { failure: ReadFailure | null };
+
 interface State<TProjection> {
   // The given and specification this state belongs to.
   key: string;
@@ -81,7 +99,7 @@ interface State<TProjection> {
   // True once an attempt for this given has completed, whether it succeeded
   // or failed. A retry leaves it set, so a retry never shows as loading.
   completed: boolean;
-  failure: SpecificationFailure | null;
+  failure: ReadFailure | null;
   // Counts the retries. A change restarts the watch.
   attempt: number;
   // While a retry restarts the watch, the rows on screen stay there and the
@@ -89,9 +107,9 @@ interface State<TProjection> {
   buffer: TProjection[] | null;
 }
 
-const empty: SpecificationResult<never> = { data: null, loading: false, failure: null };
+const empty: ReadResult<never> = { data: null, loading: false, failure: null };
 
-export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinaga, specification: SpecificationOf<TGiven, TProjection>, ...given: NullableElements<TGiven>): SpecificationResult<TProjection> {
+export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinaga, specification: SpecificationOf<TGiven, TProjection>, ...given: NullableElements<TGiven>): ReadResult<TProjection> {
 
   const key = factHashes(given).join(',');
   const [state, setState] = React.useState<State<TProjection> | null>(null);
@@ -130,6 +148,31 @@ export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinag
     // A structural distribution denial can't be fixed by trying again. Other
     // distribution decisions mean "no data yet", which is the empty state.
     let denial: Error | null = null;
+    const failureFor = (error: Error, retry: (() => void) | null): ReadFailure => ({
+      error, retry, retrying: false,
+      context: {
+        specification: specification.toDescriptiveString(0),
+        givenTypes: specification.specification.given.map(g => g.label.type)
+      }
+    });
+
+    // Ignore late cache failures and duplicate rejections. A definitive
+    // denial from the load still supersedes a retryable cache failure.
+    let answered = false;
+    const failed = (rejection: unknown) => {
+      if (!active) return;
+      if (denial !== null) {
+        update(() => ({ fetching: false, completed: true }));
+        return;
+      }
+      const error = asDenial(rejection, specification);
+      const final = error instanceof DistributionDeniedError && error.diagnostics.some(isStructuralDenial);
+      if (answered && !final) return;
+      answered = true;
+      if (final) denial = error;
+      const failure = failureFor(error, final ? null : retry);
+      update(() => ({ fetching: false, completed: true, failure }));
+    };
 
     const nonNullGiven = given as TGiven;
     const watch = j.watch(specification, ...nonNullGiven, (projection: MakeObservable<TProjection>) => {
@@ -160,8 +203,8 @@ export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinag
     watch.onDiagnostic(diagnostic => {
       if (denial === null && isStructuralDenial(diagnostic)) {
         denial = new DistributionDeniedError([diagnostic]);
-        const error = denial;
-        update(() => ({ failure: { error, retry: null, retrying: false } }));
+        const failure = failureFor(denial, null);
+        update(() => ({ failure }));
       }
     });
 
@@ -172,23 +215,31 @@ export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinag
         } else {
           update(() => ({ fetching: true }));
         }
+      }, rejection => {
+        if (!answered && denial === null) failed(rejection);
       });
     watch.loaded()
       .then(() => {
+        answered = true;
         update(s => denial === null
           ? { ...settled(s), fetching: false, completed: true, failure: null }
           : { fetching: false, completed: true });
-      }, (rejection: Error) => {
-        const error = asDenial(rejection, specification);
-        const final = error instanceof DistributionDeniedError && error.diagnostics.some(isStructuralDenial);
-        update(() => ({ fetching: false, completed: true, failure: { error, retry: final ? null : retry, retrying: false } }));
-      });
+      }, failed);
 
     return () => {
       active = false;
       watch.stop();
     };
   }, [key, specification, attempt]);
+
+  // Notify only for a committed failure, outside React's state updaters.
+  const failure = owned ? state.failure : null;
+  React.useEffect(() => {
+    if (failure && !failure.retrying) {
+      const handlers = new Set(Array.from(subscriptions, entry => entry.handler));
+      handlers.forEach(handler => handler(failure));
+    }
+  }, [failure]);
 
   if (!owned || state === null) {
     return empty;
@@ -203,9 +254,13 @@ export function useSpecification<TGiven extends unknown[], TProjection>(j: Jinag
 // Jinaga 7 rejects a watch with a bare 401 when the replicator wants the user
 // to sign in, after its own reauthentication has failed. Report it as the
 // `not-authenticated` denial that it is, so that callers see one shape.
-function asDenial(error: Error, specification: SpecificationOf<any, any>): Error {
+function asDenial(rejection: unknown, specification: SpecificationOf<any, any>): Error {
   // Read the status off the error: Jinaga 6 doesn't export `HttpError`.
-  if ((error as { statusCode?: unknown }).statusCode !== 401) return error;
+  const response = rejection as { statusCode?: unknown; message?: unknown } | null | undefined;
+  const error = rejection instanceof Error ? rejection : new Error(
+    typeof response?.message === "string" ? response.message : String(rejection)
+  );
+  if (response?.statusCode !== 401) return error;
   return new DistributionDeniedError([{
     operation: 'watch',
     specification: describeSpecification(specification.specification, 0),

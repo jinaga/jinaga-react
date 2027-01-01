@@ -125,7 +125,12 @@ describe("useSpecification distribution decisions", () => {
     act(() => result.current.failure!.retry!());
 
     await waitFor(() => expect(result.current.failure?.error).toBeInstanceOf(DistributionDeniedError));
-    expect(result.current.failure).toEqual({ error: expect.any(DistributionDeniedError), retry: null, retrying: false });
+    expect(result.current.failure).toEqual({
+      error: expect.any(DistributionDeniedError),
+      context: { specification: itemsInRoot.toDescriptiveString(0), givenTypes: [Root.Type] },
+      retry: null,
+      retrying: false
+    });
     expect(result.current.loading).toBe(false);
   });
 
