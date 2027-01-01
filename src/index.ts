@@ -1,1 +1,1 @@
-export { ProjectionOf, SpecificationFailure, SpecificationResult, useSpecification } from "./hooks/useSpecification";
+export { ProjectionOf, SpecificationFailure, SpecificationResult, onSpecificationFailure, useSpecification } from "./hooks/useSpecification";
