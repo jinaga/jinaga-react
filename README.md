@@ -132,7 +132,7 @@ function Failure({ error, onRetry, retrying }: { error: Error, onRetry: (() => v
 
 Other errors, such as a refused connection, have a `retry`.
 
-A replicator that refuses the request outright also arrives as a `DistributionDeniedError` with no `retry`. An HTTP 401 is reported as `not-authenticated`. With Jinaga 7, an HTTP 403 is reported as a structural denial.
+A replicator that refuses the request outright also arrives as a `DistributionDeniedError` with no `retry`. An HTTP 401 is reported as `not-authenticated`. With Jinaga 7 or later, an HTTP 403 is reported as a structural denial.
 
 ### Distribution
 
